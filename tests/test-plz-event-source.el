@@ -390,6 +390,30 @@
           (should (equal 200 (plz-response-status data)))
           (should (null (plz-response-body data))))))))
 
+(ert-deftest test-plz-event-source:text/event-stream:split-characters ()
+  (let* ((text "a é € 🙂 z")
+         (bytes (encode-coding-string (format "data: %s\n\n" text) 'utf-8)))
+    (cl-loop for size from 1 to (length bytes) do
+             (with-temp-buffer
+               (let* ((events)
+                      (media-type (plz-event-source:text/event-stream
+                                   :events `((message . ,(lambda (event)
+                                                           (push event events))))))
+                      (process (make-pipe-process :name "plz-event-source-test"
+                                                  :buffer (current-buffer)
+                                                  :noquery t)))
+                 (unwind-protect
+                     (progn
+                       (dolist (chunk (seq-partition bytes size))
+                         (plz-media-type-process media-type process
+                                                 (make-plz-response :status 200 :body chunk)))
+                       ;; Events are dispatched on timers.
+                       (with-timeout (1)
+                         (while (null events) (sleep-for 0.01)))
+                       (should (equal (list text)
+                                      (mapcar #'plz-event-source-event-data events))))
+                   (delete-process process)))))))
+
 (ert-deftest test-plz-event-source:text/event-stream-proxy-http ()
   (plz-event-source-test-with-mock-response (plz-event-source-test-response "text/event-stream/openai-proxy-http.txt")
     (let* ((close-events) (else) (error-events) (finally) (message-events) (open-events) (then)
