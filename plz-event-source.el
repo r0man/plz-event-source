@@ -435,6 +435,22 @@ ELSE callbacks will always be set to nil.")
 (defvar-local plz-event-source--current nil
   "The event source of the current buffer.")
 
+(defvar-local plz-event-source--undecoded ""
+  "Bytes of an incomplete character at the end of the last chunk.")
+
+(defun plz-event-source--decode-chunk (media-type string)
+  "Decode STRING, the next chunk of the response, according to MEDIA-TYPE.
+Chunks can end in the middle of a multibyte character.  The bytes
+of such an incomplete character are kept, and decoded together
+with the next chunk."
+  (let* ((decoded (plz-media-type-decode-coding-string
+                   media-type (concat plz-event-source--undecoded string)))
+         ;; Bytes that could not be decoded are left as raw bytes.  An
+         ;; incomplete UTF-8 character has at most 3 of them.
+         (end (string-match "[\x3fff80-\x3fffff]\\{1,3\\}\\'" decoded)))
+    (setq plz-event-source--undecoded (if end (substring decoded end) ""))
+    (substring decoded 0 end)))
+
 (cl-defmethod plz-media-type-else ((_ plz-event-source:text/event-stream) error)
   "Transform the ERROR into a format suitable for MEDIA-TYPE."
   (let* ((source plz-event-source--current)
@@ -468,7 +484,7 @@ ELSE callbacks will always be set to nil.")
                                      (t pair))))
                                 (oref media-type events))))))
       (setq-local plz-event-source--current source)))
-  (let ((body (plz-media-type-decode-coding-string media-type (plz-response-body chunk))))
+  (let ((body (plz-event-source--decode-chunk media-type (plz-response-body chunk))))
     (plz-event-source--insert plz-event-source--current body)
     (set-marker (process-mark process) (point))))
 
