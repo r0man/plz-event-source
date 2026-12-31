@@ -250,6 +250,10 @@
     :initarg :options
     :documentation "The url of the event source."
     :type list)
+   (pending-calls
+    :initform nil
+    :documentation "The listener calls that have not run yet, oldest first."
+    :type list)
    (ready-state
     :documentation "The ready state of the event source."
     :initarg :ready-state
@@ -285,18 +289,29 @@
                                  handlers))
     source))
 
+(defun plz-event-source--run-pending-call (source)
+  "Run the oldest pending listener call of event SOURCE."
+  (with-slots (pending-calls) source
+    (when-let* ((call (pop pending-calls)))
+      (with-temp-buffer
+        (funcall (car call) (cdr call))))))
+
 (defun plz-event-source--dispatch-event (source event)
-  "Dispatch the EVENT to the listeners of event SOURCE."
-  (with-slots (handlers) source
+  "Dispatch the EVENT to the listeners of event SOURCE.
+
+Each listener is called from its own timer, so that an error in one
+call does not affect the others.  Timers do not reliably run in the
+order they were activated, for example when they have the same time.
+So a timer is not tied to a specific call, but runs the oldest one
+that is pending."
+  (with-slots (handlers pending-calls) source
     (dolist (pair handlers)
       (when (equal (car pair) (oref event type))
+        (setf pending-calls (nconc pending-calls (list (cons (cdr pair) event))))
         (let ((timer (timer-create)))
-          (timer-set-time timer (current-time))
-          (timer-set-function timer
-                              (lambda (handler event)
-                                (with-temp-buffer
-                                  (funcall handler event)))
-                              (list (cdr pair) event))
+          ;; A time in the past is always due, even if the clock changes.
+          (timer-set-time timer '(0 0))
+          (timer-set-function timer #'plz-event-source--run-pending-call (list source))
           (timer-activate timer))))))
 
 (defun plz-event-source--dispatch-events (source events)
