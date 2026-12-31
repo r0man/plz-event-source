@@ -390,6 +390,45 @@
           (should (equal 200 (plz-response-status data)))
           (should (null (plz-response-body data))))))))
 
+;; Whether two events get the same clock reading depends on the system,
+;; so the tests below control the clock.
+
+(defun test-plz-event-source--dispatch-order (clock)
+  "Return the calls made by two listeners for events in two chunks.
+CLOCK is called instead of `current-time' while events are dispatched."
+  (with-temp-buffer
+    (let ((calls)
+          (source (plz-event-source-buffer :buffer (buffer-name))))
+      (dolist (name '(a b))
+        (plz-event-source-add-listener
+         source 'message
+         (lambda (event)
+           (push (list name (plz-event-source-event-data event)) calls))))
+      (plz-event-source-open source)
+      (cl-letf (((symbol-function 'current-time) clock))
+        (plz-event-source--insert source "data: 1\n\ndata: 2\n\n")
+        (plz-event-source--insert source "data: 3\n\n"))
+      (with-timeout (1)
+        (while (< (length calls) 6) (sleep-for 0.01)))
+      (nreverse calls))))
+
+(ert-deftest test-plz-event-source-dispatch-order ()
+  (let ((expected '((a "1") (b "1") (a "2") (b "2") (a "3") (b "3")))
+        (now (current-time)))
+    (ert-info ("All events have the same clock reading")
+      (should (equal expected (test-plz-event-source--dispatch-order
+                               (lambda () now)))))
+    (ert-info ("The clock runs backwards")
+      (let ((time now))
+        (should (equal expected (test-plz-event-source--dispatch-order
+                                 (lambda ()
+                                   (setq time (time-subtract time 1))))))))
+    (ert-info ("The clock is corrected after the first event")
+      (let ((offsets '(3600)))
+        (should (equal expected (test-plz-event-source--dispatch-order
+                                 (lambda ()
+                                   (time-add now (or (pop offsets) 0))))))))))
+
 (ert-deftest test-plz-event-source:text/event-stream:split-characters ()
   (let* ((text "a é € 🙂 z")
          (bytes (encode-coding-string (format "data: %s\n\n" text) 'utf-8)))
